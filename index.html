@@ -280,9 +280,11 @@
         travel1: 14,            // GTX-A 동탄 → 성남 (분)
         transfer: 2,            // 성남역 환승 (분)
         travel2: 2,             // 경강선 성남 → 판교 (분)
-        sig1: "07:23:30",       // 확실한 녹색 시작 ①
-        sig2: "07:38:00",       // 확실한 녹색 시작 ②
-        sigN: 4,                // ①→② 사이 신호 주기 수 (한 주기 = (②−①)/N)
+        sigs: [                 // 확실한 녹색 시작 [시각, 첫 신호부터 센 주기 수] — 최소제곱으로 한 주기와 기준 시각을 구함
+            ["07:23:30", 0],
+            ["07:34:27", 3],
+            ["07:38:00", 4]
+        ],
         gtx: "05:30 05:49 06:09 06:26 06:43 07:02 07:22 07:36 07:55 08:14 08:28 08:44 09:00 09:18 09:30 09:50 10:14 10:30 10:50 11:12 11:36",   // GTX-A 동탄역 출발(평일)
         gg:  "06:07 06:22 06:37 06:50 07:04 07:17 07:30 07:45 07:56 08:05 08:14 08:23 08:33 08:43 08:57 09:10 09:28 09:47"                         // 경강선 성남역 판교행(평일)
     };
@@ -325,12 +327,18 @@
         return rows.slice(Math.max(0, first - 3), first + 5);
     }
 
-    // 확실한 녹색 두 시각과 그 사이 주기 수로 한 주기(초) 계산
-    function getCyc() {
-        const a = toSec(CONFIG.sig1), b = toSec(CONFIG.sig2), n = CONFIG.sigN;
-        if (a != null && b != null && n > 0 && b > a) return (b - a) / n;
-        return 217.5;
+    // 확실한 녹색 시각들로 직선 맞춤(최소제곱): 녹색 시작 = base + n × cyc
+    function getFit() {
+        const pts = CONFIG.sigs.map(([t, n]) => [n, toSec(t)]).filter(p => p[1] != null);
+        if (pts.length < 2) return { base: pts.length ? pts[0][1] : 0, cyc: 217.5, pts };
+        const N = pts.length;
+        const mn = pts.reduce((a, p) => a + p[0], 0) / N, mt = pts.reduce((a, p) => a + p[1], 0) / N;
+        const sxx = pts.reduce((a, p) => a + (p[0] - mn) ** 2, 0);
+        const sxy = pts.reduce((a, p) => a + (p[0] - mn) * (p[1] - mt), 0);
+        const cyc = sxx > 0 ? sxy / sxx : 217.5;
+        return { base: mt - cyc * mn, cyc, pts };   // 녹색 시작 = base + n × cyc
     }
+    const FIT = getFit();
 
     function build() {
         const P = {
@@ -338,8 +346,8 @@
             hw: CONFIG.homeWalk * 60, ac: CONFIG.afterCross * 60,
             bd: (mode === "easy" ? CONFIG.waitEasy : CONFIG.waitSafe) * 60,
             t1: CONFIG.travel1 * 60, tr: CONFIG.transfer * 60, t2: CONFIG.travel2 * 60,
-            base: toSec(CONFIG.sig1) || 0,
-            cyc: getCyc(),
+            base: FIT.base,
+            cyc: FIT.cyc,
             gtx: list(CONFIG.gtx), gg: list(CONFIG.gg)
         };
         const rows = [];
@@ -369,8 +377,8 @@
         $("segSafe").textContent = CONFIG.waitSafe;
         $("segEasy").textContent = CONFIG.waitEasy;
         $("centerLabel").textContent = CONFIG.center;
-        const c = getCyc(), cm = Math.floor(c / 60);
-        $("sigInfo").textContent = '· 한 주기 ' + cm + '분 ' + (c - cm * 60) + '초 · 좌우로 밀어서 보기';
+        const c = FIT.cyc, cm = Math.floor(c / 60);
+        $("sigInfo").textContent = '· 한 주기 ' + cm + '분 ' + +(c - cm * 60).toFixed(1) + '초 · 좌우로 밀어서 보기';
     }
 
     function caseItem(r, label, isCenter) {
@@ -480,9 +488,10 @@
         const sr = [];
         for (let i = i0; i <= i1; i++) {
             const t = P.base + i * P.cyc;
-            sr.push({ hl: !!used.t[t], cells: [i - i0 + 1, `<strong>${fmt(t, true)}</strong>`, fmt(t - P.hw, true), caseTag(used.t[t])] });
+            const ob = FIT.pts.find(q => q[0] === i);   // 직접 확인한 녹색 시각
+            sr.push({ hl: !!used.t[t], cells: [i - i0 + 1, `<strong>${fmt(t, true)}</strong>`, fmt(t - P.hw, true), ob ? '✓ ' + fmt(ob[1], true) : '', caseTag(used.t[t])] });
         }
-        $("sigList").innerHTML = gridTable(['회차', '녹색 시작', '집 출발', '사용'], sr);
+        $("sigList").innerHTML = gridTable(['회차', '녹색 시작', '집 출발', '확인', '사용'], sr);
 
     }
 

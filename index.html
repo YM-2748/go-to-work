@@ -281,6 +281,7 @@
         transfer: 2,            // 성남역 환승 (분)
         travel2: 2,             // 경강선 성남 → 판교 (분)
         sigs: [                 // 확실한 녹색 시작 [시각, 첫 신호부터 센 주기 수] — 최소제곱으로 한 주기와 기준 시각을 구함
+            ["07:19:47", -1],
             ["07:23:30", 0],
             ["07:34:27", 3],
             ["07:38:00", 4]
@@ -340,6 +341,36 @@
     }
     const FIT = getFit();
 
+    // 확인한 녹색 시각은 그대로 쓰고, 그 사이는 구간별로 나누며, 바깥쪽은 맞춤 주기로 이어 붙인다
+    const ANCH = FIT.pts.slice().sort((a, b) => a[0] - b[0]);
+    function greenT(n) {
+        const first = ANCH[0], last = ANCH[ANCH.length - 1];
+        if (!first) return n * FIT.cyc;
+        if (n <= first[0]) return first[1] + (n - first[0]) * FIT.cyc;
+        if (n >= last[0]) return last[1] + (n - last[0]) * FIT.cyc;
+        for (let k = 0; k < ANCH.length - 1; k++) {
+            const a = ANCH[k], b = ANCH[k + 1];
+            if (n >= a[0] && n <= b[0]) return a[1] + (n - a[0]) * (b[1] - a[1]) / (b[0] - a[0]);
+        }
+    }
+    // D 이전(같은 시각 포함)에 켜진 마지막 녹색
+    function lastGreen(D) {
+        const first = ANCH[0], last = ANCH[ANCH.length - 1];
+        let n;
+        if (!first) n = Math.floor(D / FIT.cyc);
+        else if (D < first[1]) n = first[0] + Math.floor((D - first[1]) / FIT.cyc);
+        else if (D >= last[1]) n = last[0] + Math.floor((D - last[1]) / FIT.cyc);
+        else {
+            let k = 0;
+            while (k < ANCH.length - 2 && D >= ANCH[k + 1][1]) k++;
+            const a = ANCH[k], b = ANCH[k + 1];
+            n = a[0] + Math.floor((D - a[1]) / ((b[1] - a[1]) / (b[0] - a[0])));
+        }
+        while (greenT(n) > D) n--;
+        while (greenT(n + 1) <= D) n++;
+        return { n, t: greenT(n) };
+    }
+
     function build() {
         const P = {
             start: toSec(CONFIG.start) ?? 25200,
@@ -353,15 +384,14 @@
         const rows = [];
         for (const g of P.gtx) {
             const D = g - P.bd - P.ac;                     // 횡단 시작 마감
-            const n = Math.floor((D - P.base) / P.cyc);
-            const t = P.base + n * P.cyc;                  // 마감 이전 마지막 녹색 시작
+            const { n, t } = lastGreen(D);                 // 마감 이전 마지막 녹색 시작
             const home = t - P.hw;
             const early = home < P.start;
             const plat = t + P.ac;
             const gtxArr = g + P.t1;
             const k = P.gg.find(x => x >= gtxArr + P.tr);
             rows.push({
-                home, t, plat, g, gtxArr, k, early,
+                home, t, n, plat, g, gtxArr, k, early,
                 platWait: mins(g - plat),
                 snWait: k != null ? mins(k - gtxArr) : null,
                 pangyo: k != null ? k + P.t2 : null,
@@ -378,7 +408,7 @@
         $("segEasy").textContent = CONFIG.waitEasy;
         $("centerLabel").textContent = CONFIG.center;
         const c = FIT.cyc, cm = Math.floor(c / 60);
-        $("sigInfo").textContent = '· 한 주기 ' + cm + '분 ' + +(c - cm * 60).toFixed(1) + '초 · 좌우로 밀어서 보기';
+        $("sigInfo").textContent = '· 한 주기 약 ' + cm + '분 ' + +(c - cm * 60).toFixed(1) + '초 · ✓는 확인한 시각 그대로 · 좌우로 밀어서 보기';
     }
 
     function caseItem(r, label, isCenter) {
@@ -422,8 +452,8 @@
         const rec = ci >= 0 ? rows.slice(Math.max(0, ci - 2), ci + 3) : [];
         const others = pickCases(rows).filter(r => !rec.includes(r));
 
-        const used = { t: {}, g: {}, k: {} };
-        const reg = (r, u) => { used.t[r.t] = u; used.g[r.g] = u; if (r.k != null) used.k[r.k] = u; };
+        const used = { t: {}, g: {}, k: {}, n: [] };
+        const reg = (r, u) => { used.t[r.t] = u; used.g[r.g] = u; used.n.push(r.n); if (r.k != null) used.k[r.k] = u; };
         rec.forEach((r, i) => reg(r, { label: '추천 ' + (i + 1), rec: true }));
         others.forEach((r, i) => reg(r, { label: '기타 ' + (i + 1), rec: false }));
         renderTables(P, used);
@@ -479,15 +509,15 @@
 
     function renderTables(P, used) {
         // 횡단보도 녹색 신호
-        const ts = Object.keys(used.t).map(Number);
+        const ns = used.n || [];
         let i0 = 0, i1 = 19;
-        if (ts.length) {
-            i0 = Math.round((Math.min(...ts) - P.base) / P.cyc) - 3;   // 첫 케이스 신호보다 3스텝 앞부터
-            i1 = Math.round((Math.max(...ts) - P.base) / P.cyc);
+        if (ns.length) {
+            i0 = Math.min(...ns) - 3;                      // 첫 케이스 신호보다 3스텝 앞부터
+            i1 = Math.max(...ns);
         }
         const sr = [];
         for (let i = i0; i <= i1; i++) {
-            const t = P.base + i * P.cyc;
+            const t = greenT(i);
             const ob = FIT.pts.find(q => q[0] === i);   // 직접 확인한 녹색 시각
             sr.push({ hl: !!used.t[t], cells: [i - i0 + 1, `<strong>${fmt(t, true)}</strong>`, fmt(t - P.hw, true), ob ? '✓ ' + fmt(ob[1], true) : '', caseTag(used.t[t])] });
         }
